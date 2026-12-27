@@ -1,5 +1,6 @@
 --==================================================
 -- MULTI ORE FARM + AUTO OIL REFINERY + AUTO CHECK
+-- + AUTO CRAFT ALUMINA
 -- ZyronX UI VERSION (Default Theme)
 --==================================================
 
@@ -24,8 +25,8 @@ local Window = Library:CreateWindow({
     SubtitleColor = Color3.fromRGB(190, 140, 255),
     Logo = "rbxassetid://82367817676382",
     LogoSize = 32,
-    UITheme = "Default",   -- ✅ เปลี่ยนเป็น Default
-    PanelTheme = "Default",-- ✅ เปลี่ยนเป็น Default
+    UITheme = "Default",
+    PanelTheme = "Default",
     PanelSync = true,
     FpsPosition = "TopRight",
 })
@@ -82,6 +83,15 @@ local refineryMachines = {
     Vector3.new(-141.73, 36.47, 16006.02),
     Vector3.new(-141.46, 36.47, 16015.87)
 }
+
+--==================================================
+-- AUTO CRAFT ALUMINA SETTINGS
+--==================================================
+
+local autoCraft = false
+local craftDelay = 0.5
+local craftCount = 0
+local craftLastStatus = "Idle"
 
 --==================================================
 -- UTILITY FUNCTIONS
@@ -628,6 +638,51 @@ task.spawn(function()
 end)
 
 --==================================================
+-- AUTO CRAFT ALUMINA SYSTEM
+--==================================================
+
+local WorkshopRequest =
+    ReplicatedStorage:WaitForChild("WorkshopSystem"):WaitForChild("Request")
+
+local function craftOnce()
+    local success, result = pcall(function()
+        return WorkshopRequest:InvokeServer(
+            "craft",
+            "alumina",
+            {
+                cls = "auto",
+                size = 57
+            }
+        )
+    end)
+    if success then
+        craftCount += 1
+        craftLastStatus = "Crafted #" .. craftCount .. " (" .. os.date("%H:%M:%S") .. ")"
+    else
+        craftLastStatus = "Error: " .. tostring(result)
+    end
+    return success, result
+end
+
+local function startAutoCraft()
+    if autoCraft then return end
+    autoCraft = true
+    craftLastStatus = "Running..."
+    task.spawn(function()
+        while autoCraft do
+            craftOnce()
+            task.wait(craftDelay)
+        end
+        craftLastStatus = "Stopped"
+    end)
+end
+
+local function stopAutoCraft()
+    autoCraft = false
+    craftLastStatus = "Stopped"
+end
+
+--==================================================
 -- ZYRONX UI CREATION
 --==================================================
 
@@ -696,7 +751,43 @@ AutoCheckCard:AddButton("Test Status", function()
     humanStatus("GuardSystem: " .. tostring(gs ~= nil) .. " | HumanCheck: " .. tostring(hc ~= nil))
 end, { Title = "TEST STATUS", Description = "ตรวจสอบว่าพบ RemoteEvent หรือไม่" })
 
--- TAB 5: SETTINGS
+-- TAB 5: AUTO CRAFT ALUMINA (NEW)
+local CraftTab = Window:CreateTab("Auto Craft", false, false)
+local CraftPage = CraftTab:CreatePage("Alumina")
+local CraftCard = CraftPage:CreateSection("Auto Craft Alumina")
+
+CraftCard:AddToggle("AutoCraftToggle", false, function(state)
+    if state then
+        startAutoCraft()
+        Library:Notify({ Title = "Auto Craft", Desc = "เริ่มคราฟต์ Alumina", Be = "Success" })
+    else
+        stopAutoCraft()
+        Library:Notify({ Title = "Auto Craft", Desc = "หยุดคราฟต์ Alumina", Be = "Warning" })
+    end
+end, { Title = "Start Auto Craft", Description = "คราฟต์ Alumina อัตโนมัติ (size 57, cls auto)" })
+
+CraftCard:AddButton("Stop Craft", function()
+    stopAutoCraft()
+    Library:Notify({ Title = "Stopped", Desc = "หยุด Auto Craft แล้ว", Be = "Warning" })
+end, { Title = "STOP CRAFT", Description = "หยุดระบบคราฟต์", Confirm = true })
+
+CraftCard:AddButton("Reset Count", function()
+    craftCount = 0
+    craftLastStatus = "Idle"
+    Library:Notify({ Title = "Reset", Desc = "รีเซ็ตตัวนับแล้ว", Be = "Success" })
+end, { Title = "RESET CRAFT COUNT", Description = "รีเซ็ตจำนวนที่คราฟต์" })
+
+CraftCard:AddSlider("CraftDelay", 1, 50, craftDelay * 10, function(v)
+    craftDelay = v / 10
+end, { Title = "Craft Delay (x0.1s)", Description = "ดีเลย์ระหว่างการคราฟต์ (0.1 - 5.0 วินาที)" })
+
+CraftCard:AddIndicator("CraftCount", false, function() return craftCount end,
+    { Title = "Crafted Count", Description = "จำนวนที่คราฟต์แล้ว" })
+
+CraftCard:AddIndicator("CraftStatus", false, function() return craftLastStatus end,
+    { Title = "Status", Description = "สถานะล่าสุด" })
+
+-- TAB 6: SETTINGS
 local SettingsTab = Window:CreateTab("Settings", false, false)
 local SettingsPage = SettingsTab:CreatePage("Settings")
 local FarmSettingsCard = SettingsPage:CreateSection("Walking Farm Settings")
@@ -741,8 +832,9 @@ local ControlCard = SettingsPage:CreateSection("Controls")
 ControlCard:AddButton("Stop All", function()
     stopAllFarm()
     stopAutoRefinery()
+    stopAutoCraft()
     Library:Notify({ Title = "Stopped", Desc = "หยุดทุกระบบแล้ว", Be = "Warning" })
-end, { Title = "STOP ALL", Description = "หยุดทุกระบบ", Confirm = true })
+end, { Title = "STOP ALL", Description = "หยุดทุกระบบ (Farm + Refinery + Craft)", Confirm = true })
 
 -- Config Manager
 local ConfigTab = Window:CreateTab("Config", false, false)
@@ -769,11 +861,11 @@ end, { Title = "Show Credits", Description = "แสดงเครดิต" })
 
 Library:Notify({
     Title = "Loaded",
-    Desc = "MULTI ORE FARM + REFINERY + AUTO CHECK",
+    Desc = "MULTI ORE FARM + REFINERY + AUTO CHECK + AUTO CRAFT",
     Be = "Success"
 })
 
 print("================================")
-print("MULTI ORE + OIL REFINERY + AUTO CHECK")
+print("MULTI ORE + OIL REFINERY + AUTO CHECK + AUTO CRAFT")
 print("ZyronX UI Version (Default Theme) Loaded")
 print("================================")
