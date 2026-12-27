@@ -2000,8 +2000,8 @@ function Library:CreateWindow(options)
     -- (see ApplyGlobalScale), so scale-based positions stay put when the UI shrinks / grows.
     local Host = Create("Frame", { Name = "ZyronX_Host", Parent = ScreenGui, BackgroundTransparency = 1,
         BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0), Active = false })
-    local INTRO_TITLE  = "Zyron-X Ui Library"
-    local INTRO_AUTHOR = "Made By Hypol-X"
+    local INTRO_TITLE  = "REXTIRE HUB"
+    local INTRO_AUTHOR = "น้องโอ๊ตลูกโต"
     local IntroLoopTweens = {}
     local ApplyIntroTransparency -- assigned once the window object exists
     local RS = {} -- rest-state guard helpers (a single local on purpose: CreateWindow is near Luau's 200-local limit)
@@ -2030,7 +2030,7 @@ function Library:CreateWindow(options)
 
     -- Corner system tags
     Create("TextLabel", {
-        Parent = LoadingOverlay, Text = "ZYRON-X // CORE",
+        Parent = LoadingOverlay, Text = "REXTIRE // CORE",
         Font = Enum.Font.Code, TextSize = 11, TextColor3 = Color3.fromRGB(110, 112, 126),
         BackgroundTransparency = 1, Size = UDim2.new(0, 260, 0, 16),
         Position = UDim2.new(0, 24, 0, 24), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 243,
@@ -2076,7 +2076,7 @@ function Library:CreateWindow(options)
         }),
     })
     local EmblemText = Create("TextLabel", {
-        Parent = Emblem, Text = "ZX", Font = Enum.Font.GothamBlack, TextSize = 28,
+        Parent = Emblem, Text = "ZT", Font = Enum.Font.GothamBlack, TextSize = 28,
         TextColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 1, 0), TextTransparency = 1, ZIndex = 244,
     })
