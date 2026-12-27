@@ -1,392 +1,560 @@
 
+--==================================================
+-- MULTI ORE FARM
+-- WALKING + PATHFINDING VERSION
+--==================================================
+
 local Players = game:GetService("Players")
-local VIM = game:GetService("VirtualInputManager")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
 
--- =====================================
--- SETTINGS
--- =====================================
+--==================================================
+-- FARM NODE LISTS
+--==================================================
 
-local autoFarm = false
-local running = false
-
-local holdTime = 1
-local spamTime = 5
-local cooldownTime = 50
-
-local nodeNames = {
+local farm1Nodes = {
     "OreNode_4",
     "OreNode_3",
     "OreNode_1",
     "OreNode_2"
 }
 
--- =====================================
--- UI
--- =====================================
+local farm2Nodes = {
+    "OreNode_9",
+    "OreNode_8",
+    "OreNode_10",
+    "OreNode_11"
+}
 
-local Library = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"
-))()
+--==================================================
+-- SETTINGS
+--==================================================
 
-local Window = Library.CreateLib("Multi Mining Farm", "DarkTheme")
+local autoFarm = false
+local running = false
+local activeFarmId = nil
 
-local FarmTab = Window:NewTab("Auto Farm")
-local FarmSection = FarmTab:NewSection("Mining Controls")
+local holdTime = 1
+local spamTime = 5
+local cooldownTime = 50
+local spamInterval = 0.02
 
-local SettingsTab = Window:NewTab("Settings")
-local SettingsSection = SettingsTab:NewSection("Time Settings")
+local arrivalDistance = 4
+local moveTimeout = 25
+local undergroundOffset = 9
+local searchRadius = 10
 
-local TeleportTab = Window:NewTab("Teleport")
-local TeleportSection = TeleportTab:NewSection("Mining Nodes")
+--==================================================
+-- CHARACTER
+--==================================================
 
--- =====================================
--- STATUS
--- =====================================
+local function getCharacter()
+    local character = player.Character
+    if not character then return nil end
 
-local function status(message)
-    print("[AutoFarm] " .. message)
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+
+    if not humanoid or not root then
+        return nil
+    end
+
+    return character, humanoid, root
 end
 
--- =====================================
--- INPUT
--- =====================================
+--==================================================
+-- GET NODE
+--==================================================
 
-local function pressE(state)
-    VIM:SendKeyEvent(state, Enum.KeyCode.E, false, game)
+local function getNode(nodeName)
+    local nodes = Workspace:FindFirstChild("MiningNodes")
+    if not nodes then return nil end
+
+    local node = nodes:FindFirstChild(nodeName)
+    if not node then return nil end
+
+    local target = node:FindFirstChild("StandPoint", true)
+
+    if not target or not target:IsA("BasePart") then
+        return nil
+    end
+
+    return node, target
 end
 
--- =====================================
--- WAIT
--- =====================================
+--==================================================
+-- CANCELABLE WAIT
+--==================================================
 
 local function waitCancelable(duration)
-    local start = os.clock()
+    local startTime = os.clock()
 
-    while autoFarm and os.clock() - start < duration do
+    while autoFarm and os.clock() - startTime < duration do
         task.wait(0.03)
     end
 
     return autoFarm
 end
 
--- =====================================
--- TELEPORT + FACE ORE
--- =====================================
+--==================================================
+-- WALK TO POSITION
+--==================================================
 
-local function teleportToNode(nodeName)
+local function walkToPosition(destination)
+    local character, humanoid, root = getCharacter()
 
-    local nodes = workspace:FindFirstChild("MiningNodes")
-    local node = nodes and nodes:FindFirstChild(nodeName)
+    if not character then
+        return false
+    end
 
-    local target = node and node:FindFirstChild("StandPoint", true)
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+        AgentCanClimb = true,
+        WaypointSpacing = 4
+    })
 
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local success = pcall(function()
+        path:ComputeAsync(
+            root.Position,
+            destination
+        )
+    end)
+
+    if not success or path.Status ~= Enum.PathStatus.Success then
+        warn("ไม่สามารถหาเส้นทางเดินได้")
+        return false
+    end
+
+    local waypoints = path:GetWaypoints()
+
+    for _, waypoint in ipairs(waypoints) do
+        if not autoFarm then
+            humanoid:Move(Vector3.zero, false)
+            return false
+        end
+
+        if waypoint.Action == Enum.PathWaypointAction.Jump then
+            humanoid.Jump = true
+        end
+
+        humanoid:MoveTo(waypoint.Position)
+
+        local reached = false
+        local finished = false
+
+        local connection
+        connection = humanoid.MoveToFinished:Connect(function(result)
+            reached = result
+            finished = true
+        end)
+
+        local startTime = os.clock()
+
+        while autoFarm
+            and not finished
+            and os.clock() - startTime < moveTimeout do
+
+            if (root.Position - waypoint.Position).Magnitude <= arrivalDistance then
+                reached = true
+                finished = true
+                break
+            end
+
+            task.wait(0.05)
+        end
+
+        connection:Disconnect()
+
+        if not autoFarm then
+            humanoid:Move(Vector3.zero, false)
+            return false
+        end
+
+        if not reached then
+            warn("เดินไม่ถึง waypoint")
+            humanoid:Move(Vector3.zero, false)
+            return false
+        end
+    end
+
+    return true
+end
+
+--==================================================
+-- WALK TO ORE
+--==================================================
+
+local function walkToNode(nodeName)
+    local node, target = getNode(nodeName)
 
     if not node then
-        status("ไม่พบแร่: " .. nodeName)
+        warn("ไม่พบจุดแร่:", nodeName)
         return false
     end
 
-    if not target or not target:IsA("BasePart") then
-        status("ไม่พบ StandPoint: " .. nodeName)
+    local destination = target.Position
+
+    -- ใช้ตำแหน่ง StandPoint จริง ไม่วาร์ป
+    local success = walkToPosition(destination)
+
+    if not success then
         return false
     end
+
+    local character, humanoid, root = getCharacter()
 
     if not root then
-        status("ไม่พบ HumanoidRootPart")
         return false
     end
 
-    -- ตำแหน่งยืน
-    local position = target.Position + Vector3.new(0, 3, 0)
-
-    -- ตำแหน่งกึ่งกลางแร่
+    -- หันหน้าเข้าหาแร่
     local orePosition = node:GetPivot().Position
 
-    -- หันหน้าเข้าหาแร่
     root.CFrame = CFrame.lookAt(
-        position,
+        root.Position,
         Vector3.new(
             orePosition.X,
-            position.Y,
+            root.Position.Y,
             orePosition.Z
         )
     )
 
-    status("วาร์ปและหันหน้าเข้าหา " .. nodeName)
-
     return true
 end
 
--- =====================================
--- HOLD E
--- =====================================
+--==================================================
+-- E KEY
+--==================================================
 
-local function holdE()
-
-    status("กด E ค้าง " .. holdTime .. " วินาที")
-
-    pressE(true)
-
-    local result = waitCancelable(holdTime)
-
-    pressE(false)
-
-    return result
-end
-
--- =====================================
--- SPAM E
--- =====================================
-
-local function spamE()
-
-    status("กด E รัว " .. spamTime .. " วินาที")
-
-    local start = os.clock()
-
-    while autoFarm and os.clock() - start < spamTime do
-
-        pressE(true)
-
-        if not waitCancelable(0.02) then
-            break
-        end
-
-        pressE(false)
-
-        if not waitCancelable(0.02) then
-            break
-        end
-    end
-
-    pressE(false)
-
-    return autoFarm
-end
-
--- =====================================
--- MINE NODE
--- =====================================
-
-local function mineNode(nodeName)
-
-    status("เริ่มขุด " .. nodeName)
-
-    -- รอหลังวาร์ป
-    if not waitCancelable(0.5) then
-        return false
-    end
-
-    -- 1. กดค้าง
-    if not holdE() then
-        return false
-    end
-
-    pressE(false)
-
-    -- เว้นจังหวะ
-    if not waitCancelable(0.2) then
-        return false
-    end
-
-    -- 2. กดรัว
-    if not spamE() then
-        return false
-    end
-
-    pressE(false)
-
-    status("ขุดเสร็จ " .. nodeName)
-
-    return true
-end
-
--- =====================================
--- MAIN FARM LOOP
--- =====================================
-
-local function runFarm()
-
-    if running then
-        return
-    end
-
-    running = true
-
-    task.spawn(function()
-
-        local success, err = pcall(function()
-
-            while autoFarm do
-
-                -- วนทั้ง 4 จุด
-                for index, nodeName in ipairs(nodeNames) do
-
-                    if not autoFarm then
-                        break
-                    end
-
-                    status(
-                        "จุดที่ " ..
-                        index ..
-                        ": " ..
-                        nodeName
-                    )
-
-                    -- วาร์ป
-                    if not teleportToNode(nodeName) then
-                        autoFarm = false
-                        break
-                    end
-
-                    -- ขุด
-                    if not mineNode(nodeName) then
-                        break
-                    end
-
-                    -- ไปจุดถัดไปทันที
-                    if index < #nodeNames and autoFarm then
-                        status("กำลังไปจุดถัดไป")
-                    end
-                end
-
-                -- รอหลังครบ 4 จุด
-                if autoFarm then
-
-                    status("ครบ 4 จุดแล้ว")
-
-                    status(
-                        "รอ " ..
-                        cooldownTime ..
-                        " วินาทีก่อนเริ่มรอบใหม่"
-                    )
-
-                    waitCancelable(cooldownTime)
-                end
-            end
-        end)
-
-        -- ปล่อยปุ่มเสมอเมื่อจบ
-        pressE(false)
-
-        if not success then
-            warn("[AutoFarm Error]", err)
-            autoFarm = false
-        end
-
-        running = false
-
-        status("Auto Farm หยุดแล้ว")
+local function pressE(state)
+    pcall(function()
+        VirtualInputManager:SendKeyEvent(
+            state,
+            Enum.KeyCode.E,
+            false,
+            game
+        )
     end)
 end
 
--- =====================================
--- AUTO FARM UI
--- =====================================
+--==================================================
+-- HOLD E
+--==================================================
 
-FarmSection:NewToggle(
-    "Auto Farm",
-    "เปิด/ปิดฟาร์มอัตโนมัติ",
+local function holdE()
+    if not autoFarm then return end
+
+    pressE(true)
+    waitCancelable(holdTime)
+    pressE(false)
+end
+
+--==================================================
+-- SPAM E
+--==================================================
+
+local function spamE()
+    local startTime = os.clock()
+
+    while autoFarm and os.clock() - startTime < spamTime do
+        pressE(true)
+
+        if not waitCancelable(spamInterval) then
+            break
+        end
+
+        pressE(false)
+
+        if not waitCancelable(spamInterval) then
+            break
+        end
+    end
+
+    pressE(false)
+end
+
+--==================================================
+-- MINE NODE
+--==================================================
+
+local function mineNode(nodeName)
+    if not autoFarm then return end
+
+    print("กำลังเดินไป:", nodeName)
+
+    local arrived = walkToNode(nodeName)
+
+    if not arrived then
+        warn("ไปไม่ถึง:", nodeName)
+        return
+    end
+
+    if not waitCancelable(0.3) then return end
+
+    holdE()
+
+    if not autoFarm then
+        pressE(false)
+        return
+    end
+
+    if not waitCancelable(0.2) then return end
+
+    spamE()
+
+    pressE(false)
+end
+
+--==================================================
+-- STOP
+--==================================================
+
+local function stopAllFarm()
+    autoFarm = false
+    pressE(false)
+
+    local character, humanoid = getCharacter()
+
+    if humanoid then
+        humanoid:Move(Vector3.zero, false)
+        humanoid:MoveTo(
+            character.HumanoidRootPart.Position
+        )
+    end
+end
+
+local function stopAutoFarm(farmId)
+    if activeFarmId == farmId then
+        stopAllFarm()
+    end
+end
+
+--==================================================
+-- START FARM
+--==================================================
+
+local function startAutoFarm(farmId, nodeList)
+    if running then
+        warn("มีฟาร์มอีกชุดกำลังทำงานอยู่")
+        return
+    end
+
+    autoFarm = true
+    running = true
+    activeFarmId = farmId
+
+    task.spawn(function()
+        local success, err = pcall(function()
+
+            while autoFarm and activeFarmId == farmId do
+
+                for _, nodeName in ipairs(nodeList) do
+                    if not autoFarm then break end
+
+                    mineNode(nodeName)
+                end
+
+                if not autoFarm then break end
+
+                print("ครบทุกจุดแล้ว กำลังพัก")
+
+                waitCancelable(cooldownTime)
+            end
+
+        end)
+
+        pressE(false)
+
+        local character, humanoid = getCharacter()
+
+        if humanoid then
+            humanoid:Move(Vector3.zero, false)
+        end
+
+        if not success then
+            warn("Farm Error:", err)
+        end
+
+        if activeFarmId == farmId then
+            autoFarm = false
+            activeFarmId = nil
+        end
+
+        running = false
+    end)
+end
+
+--==================================================
+-- KAVO UI
+--==================================================
+
+local Library = loadstring(game:HttpGet(
+    "https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"
+))()
+
+local Window = Library.CreateLib(
+    "MULTI ORE FARM",
+    "DarkTheme"
+)
+
+--==================================================
+-- FARM 1
+--==================================================
+
+local Farm1Tab = Window:NewTab("Auto Farm 1")
+local Farm1Section = Farm1Tab:NewSection(
+    "OreNode 4 / 3 / 1 / 2"
+)
+
+Farm1Section:NewToggle(
+    "Start Farm 1",
+    "เดินไปฟาร์มแร่ชุดที่ 1",
     function(state)
-
-        autoFarm = state
-
         if state then
-            runFarm()
+            startAutoFarm("Farm1", farm1Nodes)
         else
-            pressE(false)
-            status("กำลังหยุดฟาร์ม")
+            stopAutoFarm("Farm1")
         end
     end
 )
 
-FarmSection:NewButton(
-    "STOP",
-    "หยุดทันที",
+Farm1Section:NewButton(
+    "STOP FARM 1",
+    "หยุดเดินและฟาร์ม",
     function()
-
-        autoFarm = false
-        pressE(false)
-
-        status("STOP")
+        stopAutoFarm("Farm1")
     end
 )
 
-FarmSection:NewButton(
-    "Release E",
-    "ปล่อยปุ่ม E",
-    function()
-        pressE(false)
+--==================================================
+-- FARM 2
+--==================================================
+
+local Farm2Tab = Window:NewTab("Auto Farm 2")
+local Farm2Section = Farm2Tab:NewSection(
+    "OreNode 9 / 8 / 10 / 11"
+)
+
+Farm2Section:NewToggle(
+    "Start Farm 2",
+    "เดินไปฟาร์มแร่ชุดที่ 2",
+    function(state)
+        if state then
+            startAutoFarm("Farm2", farm2Nodes)
+        else
+            stopAutoFarm("Farm2")
+        end
     end
 )
 
--- =====================================
--- SETTINGS UI
--- =====================================
+Farm2Section:NewButton(
+    "STOP FARM 2",
+    "หยุดเดินและฟาร์ม",
+    function()
+        stopAutoFarm("Farm2")
+    end
+)
+
+--==================================================
+-- SETTINGS
+--==================================================
+
+local SettingsTab = Window:NewTab("Settings")
+local SettingsSection = SettingsTab:NewSection(
+    "Walking Farm Settings"
+)
 
 SettingsSection:NewSlider(
     "Hold E Time",
-    "เวลาที่กด E ค้าง",
+    "เวลากด E ค้าง",
     10,
     1,
     function(value)
         holdTime = value
-        status("Hold E = " .. value .. " วินาที")
     end
 )
 
 SettingsSection:NewSlider(
     "Spam E Time",
-    "เวลาที่กด E รัว",
+    "เวลากด E รัว",
     10,
     1,
     function(value)
         spamTime = value
-        status("Spam E = " .. value .. " วินาที")
+    end
+)
+
+SettingsSection:NewSlider(
+    "Spam Speed",
+    "ความเร็วการกดรัว",
+    20,
+    1,
+    function(value)
+        spamInterval = value / 100
     end
 )
 
 SettingsSection:NewSlider(
     "Loop Cooldown",
-    "เวลารอหลังครบ 4 จุด",
+    "เวลาพักหลังครบ 4 จุด",
     120,
     1,
     function(value)
         cooldownTime = value
-        status("Cooldown = " .. value .. " วินาที")
     end
 )
 
--- =====================================
--- MINIMIZE KEYBIND
--- =====================================
+SettingsSection:NewSlider(
+    "Arrival Distance",
+    "ระยะที่ถือว่าเดินถึงจุด",
+    10,
+    1,
+    function(value)
+        arrivalDistance = value
+    end
+)
+
+SettingsSection:NewSlider(
+    "Move Timeout",
+    "เวลารอแต่ละจุด (วินาที)",
+    60,
+    5,
+    function(value)
+        moveTimeout = value
+    end
+)
+
+SettingsSection:NewButton(
+    "STOP ALL",
+    "หยุดทุกระบบ",
+    function()
+        stopAllFarm()
+    end
+)
 
 SettingsSection:NewKeybind(
-    "ย่อ",
-    "KeybindInfo",
+    "Toggle UI",
+    "กด F เพื่อย่อหรือแสดง UI",
     Enum.KeyCode.F,
     function()
         Library:ToggleUI()
     end
 )
 
--- =====================================
--- TELEPORT UI
--- =====================================
+--==================================================
+-- END
+--==================================================
 
-for _, nodeName in ipairs(nodeNames) do
-
-    TeleportSection:NewButton(
-        "Teleport " .. nodeName,
-        "วาร์ปและหันหน้าเข้าหาแร่",
-        function()
-            teleportToNode(nodeName)
-        end
-    )
-end
-
-status("UI Loaded Successfully")
+print("================================")
+print("MULTI ORE WALKING FARM LOADED")
+print("Farm 1: 4, 3, 1, 2")
+print("Farm 2: 9, 8, 10, 11")
+print("Teleport: DISABLED")
+print("Pathfinding: ENABLED")
+print("================================")
